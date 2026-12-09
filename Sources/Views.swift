@@ -20,16 +20,24 @@ struct TepTinApp: App {
 struct RootView: View {
     @EnvironmentObject var store: FileStore
     @State private var password = ""
-    @State private var path: [URL] = []
+    @State private var tab = 0
+    @AppStorage("appearance") private var appearance = 0
 
     var body: some View {
-        NavigationStack(path: $path) {
-            FolderView(dir: store.root, title: "Tệp của tôi", isRoot: true, path: $path)
-                .navigationDestination(for: URL.self) { url in
-                    FolderView(dir: url, title: url.lastPathComponent, isRoot: false, path: $path)
-                }
+        TabView(selection: $tab) {
+            FilesTab()
+                .tabItem { Label("Tệp", systemImage: "folder.fill") }
+                .tag(0)
+            TransferView()
+                .tabItem { Label("Truyền tệp", systemImage: "arrow.up.arrow.down.circle.fill") }
+                .tag(1)
+            SettingsView()
+                .tabItem { Label("Cài đặt", systemImage: "gearshape.fill") }
+                .tag(2)
         }
+        .preferredColorScheme(appearance == 1 ? .light : (appearance == 2 ? .dark : nil))
         .onAppear { store.purgeOldTrash() }
+        .onOpenURL { _ in tab = 0 }
         .overlay {
             if let msg = store.busy {
                 BusyOverlay(message: msg, progress: store.progress)
@@ -44,7 +52,7 @@ struct RootView: View {
                     .padding(.vertical, 10)
                     .background(.regularMaterial, in: Capsule())
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 120)
+                    .padding(.bottom, 130)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .onTapGesture { store.toast = nil }
             }
@@ -66,6 +74,20 @@ struct RootView: View {
             }
         } message: {
             Text(store.passwordWasWrong ? "Sai mật khẩu, hãy thử lại." : "File \(store.passwordRequest?.lastPathComponent ?? "") được đặt mật khẩu.")
+        }
+    }
+}
+
+struct FilesTab: View {
+    @EnvironmentObject var store: FileStore
+    @State private var path: [URL] = []
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            FolderView(dir: store.root, title: "Tệp", isRoot: true, path: $path)
+                .navigationDestination(for: URL.self) { url in
+                    FolderView(dir: url, title: url.lastPathComponent, isRoot: false, path: $path)
+                }
         }
     }
 }
@@ -132,6 +154,11 @@ struct FolderView: View {
     @State private var deepResults: [FileItem] = []
     @State private var deepLocations: [URL: String] = [:]
     @State private var searching = false
+    @State private var actionItem: FileItem?
+    @State private var extItem: FileItem?
+    @State private var extText = ""
+    @State private var pickerTarget: FolderPickTarget?
+    @State private var shareTarget: ShareTarget?
 
     private var sort: SortMode { SortMode(rawValue: sortRaw) ?? .name }
 
@@ -156,8 +183,8 @@ struct FolderView: View {
         .overlay {
             if shown.isEmpty { emptyState }
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(isRoot ? .large : .inline)
+        .navigationTitle(isEditing ? "Đã chọn \(selection.count)" : title)
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Tìm trong thư mục này")
         .task(id: "\(search)|\(deep)|\(store.version)") { await runDeepSearch() }
         .refreshable { reload() }
@@ -192,6 +219,37 @@ struct FolderView: View {
         }
         .sheet(item: $infoItem) { item in
             FileInfoView(item: item).environmentObject(store)
+        }
+        .sheet(item: $pickerTarget) { target in
+            FolderPicker(sources: target.urls, copy: target.copy).environmentObject(store)
+        }
+        .sheet(item: $shareTarget) { target in
+            ActivityView(items: target.urls)
+                .presentationDetents([.medium, .large])
+                .ignoresSafeArea()
+        }
+        .confirmationDialog(actionItem?.name ?? "",
+                            isPresented: Binding(get: { actionItem != nil }, set: { if !$0 { actionItem = nil } }),
+                            titleVisibility: .visible,
+                            presenting: actionItem) { item in
+            actionButtons(for: item)
+        }
+        .alert("Đổi đuôi file",
+               isPresented: Binding(get: { extItem != nil }, set: { if !$0 { extItem = nil } })) {
+            TextField("Đuôi mới (vd. zip, mp4, txt)", text: $extText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Lưu") {
+                if let item = extItem {
+                    let base = item.url.deletingPathExtension().lastPathComponent
+                    let e = extText.trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespaces))
+                    store.rename(item, to: e.isEmpty ? base : base + "." + e)
+                }
+                extItem = nil
+            }
+            Button("Huỷ", role: .cancel) { extItem = nil }
+        } message: {
+            Text("Đổi đuôi có thể làm file không mở được nếu đuôi mới không đúng loại file.")
         }
         .alert("Thư mục mới", isPresented: $showNewFolder) {
             TextField("Tên thư mục", text: $newFolderName)
@@ -291,8 +349,23 @@ struct FolderView: View {
 
     @ViewBuilder
     private func row(_ item: FileItem) -> some View {
-        Button { tap(item) } label: { FileRow(item: item, location: deep && !search.isEmpty ? deepLocations[item.url] : nil) }
-        .buttonStyle(.plain)
+        HStack(spacing: 4) {
+            Button { tap(item) } label: {
+                FileRow(item: item, location: deep && !search.isEmpty ? deepLocations[item.url] : nil)
+            }
+            .buttonStyle(.plain)
+            if !isEditing {
+                Button { actionItem = item } label: {
+                    Image(systemName: "ellipsis")
+                        .rotationEffect(.degrees(90))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+            }
+        }
         .contextMenu { menu(for: item) }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) { askDelete([item.url]) } label: { Label("Xoá", systemImage: "trash") }
@@ -308,6 +381,34 @@ struct FolderView: View {
                     .tint(.indigo)
             }
         }
+    }
+
+    /// Bảng thao tác khi bấm nút ⋮
+    @ViewBuilder
+    private func actionButtons(for item: FileItem) -> some View {
+        if item.isArchive {
+            Button("Giải nén") { later { store.extract(item.url) } }
+            Button("Xem bên trong") { later { archiveItem = item } }
+        } else if !item.isDirectory {
+            Button("Mở") { later { open(item) } }
+        }
+        Button("Đổi tên") { later { startRename(item) } }
+        if !item.isDirectory {
+            Button("Đổi đuôi file") { later { extText = item.ext; extItem = item } }
+        }
+        Button("Di chuyển đến…") { later { pickerTarget = FolderPickTarget(urls: [item.url], copy: false) } }
+        Button("Sao chép đến…") { later { pickerTarget = FolderPickTarget(urls: [item.url], copy: true) } }
+        Button("Gửi / Mở bằng app khác…") { later { shareTarget = ShareTarget(urls: [item.url]) } }
+        Button("Nén thành ZIP") { later { store.compress([item.url], in: dir) } }
+        if !item.isDirectory && item.ext != "pdf" && PDFExporter.canExport(item.url) {
+            Button("Xuất PDF") { later { store.exportPDF([item.url], in: dir) } }
+        }
+        if !item.isDirectory && FileStore.isEditableText(item.url) {
+            Button("Sửa văn bản") { later { editingURL = IdentifiedURL(url: item.url) } }
+        }
+        Button("Thông tin") { later { infoItem = item } }
+        Button("Xoá", role: .destructive) { later { askDelete([item.url]) } }
+        Button("Huỷ", role: .cancel) {}
     }
 
     @ViewBuilder
@@ -338,63 +439,70 @@ struct FolderView: View {
 
     // MARK: Thanh công cụ
 
+    private var allSelected: Bool { !shown.isEmpty && selection.count >= shown.count }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .navigationBarTrailing) {
-            Button(isEditing ? "Xong" : "Chọn") {
+        ToolbarItem(placement: .navigationBarLeading) {
+            if isEditing {
+                Button(allSelected ? "Bỏ chọn" : "Chọn tất cả") {
+                    if allSelected { selection.removeAll() } else { selection = Set(shown.map(\.url)) }
+                }
+            } else {
+                Menu {
+                    Picker(selection: $sortRaw) {
+                        ForEach(SortMode.allCases) { m in
+                            Text(m.title).tag(m.rawValue)
+                        }
+                    } label: {
+                        Label("Sắp xếp theo", systemImage: "arrow.up.arrow.down")
+                    }
+                    Button { withAnimation { grid.toggle() } } label: {
+                        Label(grid ? "Xem dạng danh sách" : "Xem dạng lưới", systemImage: grid ? "list.bullet" : "square.grid.2x2")
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                }
+            }
+        }
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
+            if !isEditing {
+                Menu {
+                    Button { newFolderName = ""; showNewFolder = true } label: {
+                        Label("Thư mục mới", systemImage: "folder.badge.plus")
+                    }
+                    Button { newTextName = ""; showNewText = true } label: {
+                        Label("Tệp văn bản mới", systemImage: "doc.badge.plus")
+                    }
+                    Divider()
+                    Button { showImporter = true } label: {
+                        Label("Nhập từ app Tệp", systemImage: "folder")
+                    }
+                    Button { showPhotos = true } label: {
+                        Label("Nhập từ Ảnh", systemImage: "photo.on.rectangle")
+                    }
+                    if !store.clipboard.isEmpty {
+                        Divider()
+                        Button { store.paste(into: dir) } label: {
+                            Label("Dán \(store.clipboard.count) mục", systemImage: "doc.on.clipboard")
+                        }
+                    }
+                    Divider()
+                    Button { showTrash = true } label: {
+                        Label("Thùng rác", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+            Button(isEditing ? "Xong" : "Sửa") {
                 withAnimation {
                     editMode = isEditing ? .inactive : .active
                     selection.removeAll()
                 }
             }
-        }
-        ToolbarItem(placement: .navigationBarTrailing) {
-            Menu {
-                Button { newFolderName = ""; showNewFolder = true } label: {
-                    Label("Thư mục mới", systemImage: "folder.badge.plus")
-                }
-                Button { newTextName = ""; showNewText = true } label: {
-                    Label("Tệp văn bản mới", systemImage: "doc.badge.plus")
-                }
-                Button { showImporter = true } label: {
-                    Label("Nhập từ app Tệp", systemImage: "square.and.arrow.down")
-                }
-                Button { showPhotos = true } label: {
-                    Label("Nhập từ Ảnh", systemImage: "photo.on.rectangle")
-                }
-                if !store.clipboard.isEmpty {
-                    Button { store.paste(into: dir) } label: {
-                        Label("Dán \(store.clipboard.count) mục", systemImage: "doc.on.clipboard")
-                    }
-                }
-                if !items.isEmpty {
-                    Divider()
-                    Button {
-                        withAnimation { editMode = .active; selection = Set(shown.map(\.url)) }
-                    } label: {
-                        Label("Chọn tất cả", systemImage: "checkmark.circle")
-                    }
-                    Button(role: .destructive) { askDelete(shown.map(\.url)) } label: {
-                        Label("Xoá tất cả", systemImage: "trash")
-                    }
-                }
-                Divider()
-                Button { withAnimation { grid.toggle() } } label: {
-                    Label(grid ? "Xem dạng danh sách" : "Xem dạng lưới", systemImage: grid ? "list.bullet" : "square.grid.2x2")
-                }
-                Button { showTrash = true } label: {
-                    Label("Thùng rác", systemImage: "trash")
-                }
-                Picker(selection: $sortRaw) {
-                    ForEach(SortMode.allCases) { m in
-                        Text(m.title).tag(m.rawValue)
-                    }
-                } label: {
-                    Label("Sắp xếp theo", systemImage: "arrow.up.arrow.down")
-                }
-            } label: {
-                Image(systemName: "plus.circle")
-            }
+            .fontWeight(isEditing ? .semibold : .regular)
+            .disabled(!isEditing && items.isEmpty)
         }
     }
 
@@ -402,133 +510,51 @@ struct FolderView: View {
     private var bottomBar: some View {
         if isEditing {
             let urls = Array(selection)
-            let allSelected = !shown.isEmpty && selection.count >= shown.count
-            VStack(spacing: 6) {
-            HStack {
-                Text("Đã chọn \(selection.count)/\(shown.count)")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button(allSelected ? "Bỏ chọn tất cả" : "Chọn tất cả") {
-                    if allSelected { selection.removeAll() } else { selection = Set(shown.map(\.url)) }
-                }
-                .font(.footnote.weight(.semibold))
-            }
-            .padding(.horizontal)
-            .padding(.top, 8)
-            HStack {
-                barButton("Sao chép", "doc.on.doc") { store.setClipboard(urls, cut: false); endEditing() }
-                barButton("Cắt", "scissors") { store.setClipboard(urls, cut: true); endEditing() }
-                barButton("Nén ZIP", "doc.zipper") { store.compress(urls, in: dir); endEditing() }
-                barButton("Xuất PDF", "doc.richtext") { store.exportPDF(urls, in: dir); endEditing() }
+            HStack(spacing: 0) {
                 ShareLink(items: urls) {
-                    VStack(spacing: 3) {
-                        Image(systemName: "square.and.arrow.up")
-                        Text("Chia sẻ").font(.caption2)
-                    }
-                    .frame(maxWidth: .infinity)
+                    barLabel("Chia sẻ", "square.and.arrow.up")
                 }
                 .disabled(urls.isEmpty)
+                barButton("Di chuyển", "folder") { pickerTarget = FolderPickTarget(urls: urls, copy: false); endEditing() }
+                barButton("Sao chép", "doc.on.doc") { pickerTarget = FolderPickTarget(urls: urls, copy: true); endEditing() }
+                barButton("Nén", "doc.zipper") { store.compress(urls, in: dir); endEditing() }
+                barButton("PDF", "doc.richtext") { store.exportPDF(urls, in: dir); endEditing() }
                 barButton("Xoá", "trash", role: .destructive) { askDelete(urls) }
             }
-            .padding(.bottom, 8)
-            }
+            .padding(.vertical, 8)
             .background(.bar)
-        } else {
-            VStack(spacing: 0) {
-                if !store.clipboard.isEmpty {
-                    HStack {
-                        Image(systemName: store.clipboardIsCut ? "scissors" : "doc.on.doc")
-                        Text("\(store.clipboard.count) mục đang chờ dán")
-                            .font(.subheadline)
-                        Spacer()
-                        Button("Huỷ") { store.clipboard = [] }
-                        Button {
-                            store.paste(into: dir)
-                        } label: {
-                            Text("Dán vào đây").bold()
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .padding(.horizontal)
-                    .padding(.vertical, 10)
-                    Divider()
-                }
-                mainToolbar
-            }
-            .background(.bar)
-        }
-    }
-
-    /// Thanh công cụ cố định ở dưới
-    private var mainToolbar: some View {
-        HStack(spacing: 0) {
-            Menu {
-                Button { newFolderName = ""; showNewFolder = true } label: {
-                    Label("Thư mục mới", systemImage: "folder.badge.plus")
-                }
-                Button { newTextName = ""; showNewText = true } label: {
-                    Label("Tệp văn bản mới", systemImage: "doc.badge.plus")
-                }
-            } label: {
-                toolLabel("Tạo mới", "plus.circle")
-            }
-            Menu {
-                Button { showImporter = true } label: {
-                    Label("Từ app Tệp", systemImage: "folder")
-                }
-                Button { showPhotos = true } label: {
-                    Label("Từ Ảnh", systemImage: "photo.on.rectangle")
-                }
-            } label: {
-                toolLabel("Nhập", "square.and.arrow.down")
-            }
-            Button {
-                withAnimation { editMode = .active; selection.removeAll() }
-            } label: {
-                toolLabel("Chọn", "checkmark.circle")
-            }
-            .disabled(items.isEmpty)
-            Menu {
-                Button { withAnimation { grid.toggle() } } label: {
-                    Label(grid ? "Xem dạng danh sách" : "Xem dạng lưới", systemImage: grid ? "list.bullet" : "square.grid.2x2")
-                }
-                Picker(selection: $sortRaw) {
-                    ForEach(SortMode.allCases) { m in
-                        Text(m.title).tag(m.rawValue)
-                    }
+        } else if !store.clipboard.isEmpty {
+            HStack {
+                Image(systemName: store.clipboardIsCut ? "scissors" : "doc.on.doc")
+                Text("\(store.clipboard.count) mục đang chờ dán")
+                    .font(.subheadline)
+                Spacer()
+                Button("Huỷ") { store.clipboard = [] }
+                Button {
+                    store.paste(into: dir)
                 } label: {
-                    Label("Sắp xếp theo", systemImage: "arrow.up.arrow.down")
+                    Text("Dán vào đây").bold()
                 }
-            } label: {
-                toolLabel("Hiển thị", grid ? "square.grid.2x2" : "list.bullet")
+                .buttonStyle(.borderedProminent)
             }
-            Button { showTrash = true } label: {
-                toolLabel("Thùng rác", "trash")
-            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .background(.bar)
         }
-        .padding(.top, 8)
-        .padding(.bottom, 4)
     }
 
-    private func toolLabel(_ title: String, _ icon: String) -> some View {
+    private func barLabel(_ title: String, _ icon: String) -> some View {
         VStack(spacing: 3) {
             Image(systemName: icon)
-                .font(.system(size: 20))
-            Text(title)
-                .font(.caption2)
+                .font(.system(size: 19))
+            Text(title).font(.caption2)
         }
         .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
     }
 
     private func barButton(_ title: String, _ icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
         Button(role: role, action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                Text(title).font(.caption2)
-            }
-            .frame(maxWidth: .infinity)
+            barLabel(title, icon)
         }
         .disabled(selection.isEmpty)
     }
@@ -541,7 +567,7 @@ struct FolderView: View {
             Text(search.isEmpty ? "Thư mục trống" : (searching ? "Đang tìm…" : "Không tìm thấy"))
                 .font(.headline)
             if search.isEmpty {
-                Text("Bấm Nhập ở thanh dưới để thêm file từ app Tệp hoặc Ảnh.\nHoặc ở app khác chọn Chia sẻ → Quản Lý Tệp.")
+                Text("Bấm ＋ ở góc trên để thêm file từ app Tệp hoặc Ảnh.\nHoặc ở app khác chọn Chia sẻ → Quản Lý Tệp.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -604,6 +630,11 @@ struct FolderView: View {
         }
     }
 
+    /// Đợi bảng thao tác đóng hẳn rồi mới mở màn hình khác
+    private func later(_ action: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: action)
+    }
+
     private func startRename(_ item: FileItem) {
         renameText = item.name
         renaming = item
@@ -629,6 +660,13 @@ struct FileRow: View {
     let item: FileItem
     var location: String? = nil
 
+    static let relative: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: "vi_VN")
+        f.unitsStyle = .full
+        return f
+    }()
+
     var body: some View {
         HStack(spacing: 12) {
             FileIcon(item: item)
@@ -636,9 +674,12 @@ struct FileRow: View {
                 Text(item.name)
                     .lineLimit(2)
                     .truncationMode(.middle)
-                Text(item.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Text(item.isDirectory ? "\(item.childCount) mục" : FileStore.formatSize(item.size))
+                    Text(FileRow.relative.localizedString(for: item.modified, relativeTo: Date()))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 if let location {
                     Text(location)
                         .font(.caption2)
