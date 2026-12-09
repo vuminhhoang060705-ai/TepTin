@@ -24,13 +24,13 @@ enum PDFExportError: LocalizedError {
 final class PDFExporter: NSObject, WKNavigationDelegate {
     static let a4 = CGSize(width: 595.2, height: 841.8)
 
-    static let imageExts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "bmp", "tif", "tiff"]
-    static let textExts: Set<String> = ["txt", "md", "json", "xml", "log", "csv", "css", "js", "swift", "py", "yml", "yaml", "ini", "srt", "c", "h", "java", "kt", "sql"]
-    static let htmlExts: Set<String> = ["html", "htm", "xhtml"]
-    static let richExts: Set<String> = ["rtf"]
-    static let officeExts: Set<String> = ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key"]
+    nonisolated static let imageExts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "bmp", "tif", "tiff"]
+    nonisolated static let textExts: Set<String> = ["txt", "md", "json", "xml", "log", "csv", "css", "js", "swift", "py", "yml", "yaml", "ini", "srt", "c", "h", "java", "kt", "sql"]
+    nonisolated static let htmlExts: Set<String> = ["html", "htm", "xhtml"]
+    nonisolated static let richExts: Set<String> = ["rtf"]
+    nonisolated static let officeExts: Set<String> = ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key"]
 
-    static func canExport(_ url: URL) -> Bool {
+    nonisolated static func canExport(_ url: URL) -> Bool {
         let e = url.pathExtension.lowercased()
         return e == "pdf" || imageExts.contains(e) || textExts.contains(e) || htmlExts.contains(e)
             || richExts.contains(e) || officeExts.contains(e)
