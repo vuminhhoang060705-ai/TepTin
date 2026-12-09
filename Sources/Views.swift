@@ -227,6 +227,9 @@ struct FolderView: View {
             Button { store.extract(item.url) } label: { Label("Giải nén", systemImage: "archivebox") }
         }
         Button { store.compress([item.url], in: dir) } label: { Label("Nén thành ZIP", systemImage: "doc.zipper") }
+        if !item.isDirectory && item.ext != "pdf" && PDFExporter.canExport(item.url) {
+            Button { store.exportPDF([item.url], in: dir) } label: { Label("Xuất PDF", systemImage: "doc.richtext") }
+        }
         Divider()
         Button { startRename(item) } label: { Label("Đổi tên", systemImage: "pencil") }
         Button { store.setClipboard([item.url], cut: false) } label: { Label("Sao chép", systemImage: "doc.on.doc") }
@@ -284,6 +287,7 @@ struct FolderView: View {
                 barButton("Sao chép", "doc.on.doc") { store.setClipboard(urls, cut: false); endEditing() }
                 barButton("Cắt", "scissors") { store.setClipboard(urls, cut: true); endEditing() }
                 barButton("Nén ZIP", "doc.zipper") { store.compress(urls, in: dir); endEditing() }
+                barButton("Xuất PDF", "doc.richtext") { store.exportPDF(urls, in: dir); endEditing() }
                 ShareLink(items: urls) {
                     VStack(spacing: 3) {
                         Image(systemName: "square.and.arrow.up")
