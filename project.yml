@@ -1,0 +1,52 @@
+name: TepTin
+options:
+  bundleIdPrefix: com.minhhoang
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  TepTin:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    dependencies:
+      - sdk: libarchive.tbd
+    settings:
+      base:
+        PRODUCT_NAME: TepTin
+        PRODUCT_BUNDLE_IDENTIFIER: com.minhhoang.teptin
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Quản Lý Tệp
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Tệp
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.data
+              - public.content
+              - public.archive
+              - public.zip-archive
+              - com.rarlab.rar-archive
+              - org.7-zip.7-zip-archive
