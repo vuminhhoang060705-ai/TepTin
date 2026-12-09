@@ -114,7 +114,7 @@ struct BusyOverlay: View {
             }
             .padding(24)
             .frame(maxWidth: 280)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            .roundedBar(radius: 26)
         }
     }
 }
@@ -342,7 +342,7 @@ struct FolderView: View {
                     .listRowSeparator(.hidden)
             }
         }
-        .listStyle(.plain)
+        .listStyle(.insetGrouped)
     }
 
     // MARK: Hàng
@@ -521,8 +521,11 @@ struct FolderView: View {
                 barButton("PDF", "doc.richtext") { store.exportPDF(urls, in: dir); endEditing() }
                 barButton("Xoá", "trash", role: .destructive) { askDelete(urls) }
             }
-            .padding(.vertical, 8)
-            .background(.bar)
+            .padding(.vertical, 10)
+            .padding(.horizontal, 6)
+            .roundedBar()
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
         } else if !store.clipboard.isEmpty {
             HStack {
                 Image(systemName: store.clipboardIsCut ? "scissors" : "doc.on.doc")
@@ -539,7 +542,9 @@ struct FolderView: View {
             }
             .padding(.horizontal)
             .padding(.vertical, 10)
-            .background(.bar)
+            .roundedBar()
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
         }
     }
 
@@ -859,6 +864,20 @@ struct DocumentPicker: UIViewControllerRepresentable {
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             onPick(urls)
+        }
+    }
+}
+
+// MARK: - Bo tròn kiểu iOS 26/27
+
+extension View {
+    /// Nền kính bo tròn (Liquid Glass trên iOS 26 trở lên, vật liệu mờ trên bản cũ)
+    @ViewBuilder
+    func roundedBar(radius: CGFloat = 28) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        } else {
+            self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
         }
     }
 }
