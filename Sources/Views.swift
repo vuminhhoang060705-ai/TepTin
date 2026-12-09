@@ -29,6 +29,7 @@ struct RootView: View {
                     FolderView(dir: url, title: url.lastPathComponent, isRoot: false, path: $path)
                 }
         }
+        .onAppear { store.purgeOldTrash() }
         .overlay {
             if let msg = store.busy {
                 BusyOverlay(message: msg, progress: store.progress)
@@ -121,31 +122,36 @@ struct FolderView: View {
     @State private var archiveItem: FileItem?
     @State private var pendingDelete: [URL] = []
     @State private var showDeleteConfirm = false
+    @State private var showTrash = false
+    @State private var showNewText = false
+    @State private var newTextName = ""
+    @State private var editingURL: IdentifiedURL?
+    @State private var infoItem: FileItem?
+    @AppStorage("gridView") private var grid = false
+    @AppStorage("deepSearch") private var deep = false
+    @State private var deepResults: [FileItem] = []
+    @State private var deepLocations: [URL: String] = [:]
+    @State private var searching = false
 
     private var sort: SortMode { SortMode(rawValue: sortRaw) ?? .name }
 
     private var shown: [FileItem] {
-        let filtered = search.isEmpty ? items : items.filter { $0.name.localizedCaseInsensitiveContains(search) }
-        return filtered.sorted { sort.less($0, $1) }
+        let base: [FileItem]
+        if search.isEmpty {
+            base = items
+        } else if deep {
+            base = deepResults
+        } else {
+            base = items.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        }
+        return base.sorted { sort.less($0, $1) }
     }
 
     private var previewables: [URL] { shown.filter { !$0.isDirectory }.map(\.url) }
     private var isEditing: Bool { editMode.isEditing }
 
     var body: some View {
-        List(selection: isEditing ? $selection : nil) {
-            ForEach(shown) { item in
-                row(item).tag(item.url)
-            }
-            if isRoot, !shown.isEmpty, let free = store.freeSpace() {
-                Text("Còn trống \(free) trên máy")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-            }
-        }
-        .listStyle(.plain)
+        content
         .environment(\.editMode, $editMode)
         .overlay {
             if shown.isEmpty { emptyState }
@@ -153,6 +159,7 @@ struct FolderView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(isRoot ? .large : .inline)
         .searchable(text: $search, prompt: "Tìm trong thư mục này")
+        .task(id: "\(search)|\(deep)|\(store.version)") { await runDeepSearch() }
         .refreshable { reload() }
         .toolbar { toolbarContent }
         .safeAreaInset(edge: .bottom) { bottomBar }
@@ -169,17 +176,37 @@ struct FolderView: View {
                       selection: $photoItems,
                       maxSelectionCount: nil,
                       matching: .any(of: [.images, .videos]))
-        .onChange(of: photoItems) { items in
-            guard !items.isEmpty else { return }
-            store.importPhotos(items, into: dir)
+        .onChange(of: photoItems) { picked in
+            guard !picked.isEmpty else { return }
+            store.importPhotos(picked, into: dir)
             photoItems = []
         }
         .sheet(item: $archiveItem) { item in
             ArchiveSheet(item: item).environmentObject(store)
         }
+        .sheet(isPresented: $showTrash) {
+            TrashView().environmentObject(store)
+        }
+        .sheet(item: $editingURL) { target in
+            TextFileEditor(url: target.url).environmentObject(store)
+        }
+        .sheet(item: $infoItem) { item in
+            FileInfoView(item: item).environmentObject(store)
+        }
         .alert("Thư mục mới", isPresented: $showNewFolder) {
             TextField("Tên thư mục", text: $newFolderName)
             Button("Tạo") { store.createFolder(named: newFolderName, in: dir) }
+            Button("Huỷ", role: .cancel) {}
+        }
+        .alert("Tệp văn bản mới", isPresented: $showNewText) {
+            TextField("Tên file (vd. ghi-chu.txt)", text: $newTextName)
+            Button("Tạo") {
+                if let url = store.createTextFile(named: newTextName, in: dir) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        editingURL = IdentifiedURL(url: url)
+                    }
+                }
+            }
             Button("Huỷ", role: .cancel) {}
         }
         .alert("Đổi tên",
@@ -191,23 +218,80 @@ struct FolderView: View {
             }
             Button("Huỷ", role: .cancel) { renaming = nil }
         }
-        .confirmationDialog("Xoá \(pendingDelete.count) mục? Không thể hoàn tác.",
+        .confirmationDialog("Chuyển \(pendingDelete.count) mục vào Thùng rác?",
                             isPresented: $showDeleteConfirm,
                             titleVisibility: .visible) {
-            Button("Xoá", role: .destructive) {
-                store.delete(pendingDelete)
+            Button("Chuyển vào Thùng rác", role: .destructive) {
+                store.moveToTrash(pendingDelete)
                 pendingDelete = []
                 endEditing()
             }
             Button("Huỷ", role: .cancel) { pendingDelete = [] }
+        } message: {
+            Text("Bạn có thể khôi phục trong Thùng rác (menu ＋) trong vòng 30 ngày.")
         }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if grid { gridView } else { listView }
+    }
+
+    private var deepToggle: some View {
+        Toggle(isOn: $deep) {
+            Label(searching ? "Đang tìm trong thư mục con…" : "Tìm cả trong thư mục con", systemImage: "magnifyingglass")
+                .font(.subheadline)
+        }
+    }
+
+    private var gridView: some View {
+        ScrollView {
+            if !search.isEmpty {
+                deepToggle.padding(.horizontal).padding(.top, 8)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)], spacing: 16) {
+                ForEach(shown) { item in
+                    Button { tap(item) } label: {
+                        GridTile(item: item, selected: isEditing && selection.contains(item.url), editing: isEditing)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { menu(for: item) }
+                }
+            }
+            .padding(12)
+            if isRoot, !shown.isEmpty, let free = store.freeSpace() {
+                Text("Còn trống \(free) trên máy")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 12)
+            }
+        }
+    }
+
+    private var listView: some View {
+        List(selection: isEditing ? $selection : nil) {
+            if !search.isEmpty {
+                deepToggle
+            }
+            ForEach(shown) { item in
+                row(item).tag(item.url)
+            }
+            if isRoot, !shown.isEmpty, let free = store.freeSpace() {
+                Text("Còn trống \(free) trên máy")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
     }
 
     // MARK: Hàng
 
     @ViewBuilder
     private func row(_ item: FileItem) -> some View {
-        Button { tap(item) } label: { FileRow(item: item) }
+        Button { tap(item) } label: { FileRow(item: item, location: deep && !search.isEmpty ? deepLocations[item.url] : nil) }
         .buttonStyle(.plain)
         .contextMenu { menu(for: item) }
         .swipeActions(edge: .trailing) {
@@ -238,6 +322,10 @@ struct FolderView: View {
         if !item.isDirectory && item.ext != "pdf" && PDFExporter.canExport(item.url) {
             Button { store.exportPDF([item.url], in: dir) } label: { Label("Xuất PDF", systemImage: "doc.richtext") }
         }
+        if !item.isDirectory && FileStore.isEditableText(item.url) {
+            Button { editingURL = IdentifiedURL(url: item.url) } label: { Label("Sửa văn bản", systemImage: "square.and.pencil") }
+        }
+        Button { infoItem = item } label: { Label("Thông tin", systemImage: "info.circle") }
         Divider()
         Button { startRename(item) } label: { Label("Đổi tên", systemImage: "pencil") }
         Button { store.setClipboard([item.url], cut: false) } label: { Label("Sao chép", systemImage: "doc.on.doc") }
@@ -265,6 +353,9 @@ struct FolderView: View {
                 Button { newFolderName = ""; showNewFolder = true } label: {
                     Label("Thư mục mới", systemImage: "folder.badge.plus")
                 }
+                Button { newTextName = ""; showNewText = true } label: {
+                    Label("Tệp văn bản mới", systemImage: "doc.badge.plus")
+                }
                 Button { showImporter = true } label: {
                     Label("Nhập từ app Tệp", systemImage: "square.and.arrow.down")
                 }
@@ -288,6 +379,12 @@ struct FolderView: View {
                     }
                 }
                 Divider()
+                Button { withAnimation { grid.toggle() } } label: {
+                    Label(grid ? "Xem dạng danh sách" : "Xem dạng lưới", systemImage: grid ? "list.bullet" : "square.grid.2x2")
+                }
+                Button { showTrash = true } label: {
+                    Label("Thùng rác", systemImage: "trash")
+                }
                 Picker(selection: $sortRaw) {
                     ForEach(SortMode.allCases) { m in
                         Text(m.title).tag(m.rawValue)
@@ -373,7 +470,7 @@ struct FolderView: View {
             Image(systemName: search.isEmpty ? "folder" : "magnifyingglass")
                 .font(.system(size: 48))
                 .foregroundStyle(.secondary)
-            Text(search.isEmpty ? "Thư mục trống" : "Không tìm thấy")
+            Text(search.isEmpty ? "Thư mục trống" : (searching ? "Đang tìm…" : "Không tìm thấy"))
                 .font(.headline)
             if search.isEmpty {
                 Text("Bấm nút ＋ để nhập file từ app Tệp hoặc Ảnh.\nHoặc ở app khác chọn Chia sẻ → Quản Lý Tệp.")
@@ -387,6 +484,29 @@ struct FolderView: View {
 
     // MARK: Hành động
 
+    private func runDeepSearch() async {
+        guard deep, !search.isEmpty else {
+            deepResults = []
+            deepLocations = [:]
+            searching = false
+            return
+        }
+        searching = true
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        if Task.isCancelled { return }
+        let q = search
+        let d = dir
+        let found = await Task.detached(priority: .userInitiated) {
+            FileStore.deepSearch(in: d, query: q)
+        }.value
+        if Task.isCancelled { return }
+        deepResults = found.map { $0.0 }
+        var locs: [URL: String] = [:]
+        for (item, loc) in found { locs[item.url] = loc }
+        deepLocations = locs
+        searching = false
+    }
+
     private func reload() {
         items = store.items(in: dir)
         selection = selection.filter { u in items.contains { $0.url == u } }
@@ -394,7 +514,11 @@ struct FolderView: View {
 
     private func tap(_ item: FileItem) {
         if isEditing {
-            return   // khi đang Chọn, danh sách tự xử lý việc tích chọn
+            // Danh sách tự xử lý việc tích chọn; ở chế độ lưới thì tự làm
+            if grid {
+                if selection.contains(item.url) { selection.remove(item.url) } else { selection.insert(item.url) }
+            }
+            return
         } else if item.isDirectory {
             path.append(item.url)
         } else {
@@ -435,6 +559,7 @@ struct FolderView: View {
 
 struct FileRow: View {
     let item: FileItem
+    var location: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -446,6 +571,13 @@ struct FileRow: View {
                 Text(item.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let location {
+                    Text(location)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
             }
             Spacer(minLength: 0)
             if item.isDirectory {
@@ -461,6 +593,7 @@ struct FileRow: View {
 
 struct FileIcon: View {
     let item: FileItem
+    var size: CGFloat = 40
     @State private var thumb: UIImage?
 
     var body: some View {
@@ -469,19 +602,19 @@ struct FileIcon: View {
                 Image(uiImage: t)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 40, height: 40)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.15))
             } else {
                 Image(systemName: item.icon)
-                    .font(.system(size: 26))
+                    .font(.system(size: size * 0.65))
                     .foregroundStyle(item.tint)
-                    .frame(width: 40, height: 40)
+                    .frame(width: size, height: size)
             }
         }
         .task(id: item.url) {
             guard item.wantsThumbnail else { return }
             let request = QLThumbnailGenerator.Request(fileAt: item.url,
-                                                       size: CGSize(width: 80, height: 80),
+                                                       size: CGSize(width: size * 2, height: size * 2),
                                                        scale: 2,
                                                        representationTypes: .thumbnail)
             if let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
