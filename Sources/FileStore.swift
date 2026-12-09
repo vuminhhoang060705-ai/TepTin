@@ -235,13 +235,17 @@ final class FileStore: ObservableObject {
 
     // MARK: - Nhập file
 
-    func importFiles(_ urls: [URL], into dir: URL) {
+    func importFiles(_ urls: [URL], into dir: URL, move: Bool = false) {
         var n = 0
         for src in urls {
             let scoped = src.startAccessingSecurityScopedResource()
             defer { if scoped { src.stopAccessingSecurityScopedResource() } }
             let dst = uniqueURL(dir.appendingPathComponent(src.lastPathComponent), isDirectory: isDirectory(src))
             do {
+                if move, (try? fm.moveItem(at: src, to: dst)) != nil {
+                    n += 1
+                    continue
+                }
                 try fm.copyItem(at: src, to: dst)
                 n += 1
             } catch {
