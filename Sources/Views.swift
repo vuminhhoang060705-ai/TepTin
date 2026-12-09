@@ -1,6 +1,7 @@
 import SwiftUI
 import QuickLook
 import QuickLookThumbnailing
+import PhotosUI
 import UniformTypeIdentifiers
 
 @main
@@ -114,6 +115,8 @@ struct FolderView: View {
     @State private var renaming: FileItem?
     @State private var renameText = ""
     @State private var showImporter = false
+    @State private var showPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
     @State private var preview: URL?
     @State private var archiveItem: FileItem?
     @State private var pendingDelete: [URL] = []
@@ -161,6 +164,15 @@ struct FolderView: View {
                 store.importFiles(urls, into: dir, move: true)
             }
             .ignoresSafeArea()
+        }
+        .photosPicker(isPresented: $showPhotos,
+                      selection: $photoItems,
+                      maxSelectionCount: nil,
+                      matching: .any(of: [.images, .videos]))
+        .onChange(of: photoItems) { items in
+            guard !items.isEmpty else { return }
+            store.importPhotos(items, into: dir)
+            photoItems = []
         }
         .sheet(item: $archiveItem) { item in
             ArchiveSheet(item: item).environmentObject(store)
@@ -256,9 +268,23 @@ struct FolderView: View {
                 Button { showImporter = true } label: {
                     Label("Nhập từ app Tệp", systemImage: "square.and.arrow.down")
                 }
+                Button { showPhotos = true } label: {
+                    Label("Nhập từ Ảnh", systemImage: "photo.on.rectangle")
+                }
                 if !store.clipboard.isEmpty {
                     Button { store.paste(into: dir) } label: {
                         Label("Dán \(store.clipboard.count) mục", systemImage: "doc.on.clipboard")
+                    }
+                }
+                if !items.isEmpty {
+                    Divider()
+                    Button {
+                        withAnimation { editMode = .active; selection = Set(shown.map(\.url)) }
+                    } label: {
+                        Label("Chọn tất cả", systemImage: "checkmark.circle")
+                    }
+                    Button(role: .destructive) { askDelete(shown.map(\.url)) } label: {
+                        Label("Xoá tất cả", systemImage: "trash")
                     }
                 }
                 Divider()
@@ -279,6 +305,20 @@ struct FolderView: View {
     private var bottomBar: some View {
         if isEditing {
             let urls = Array(selection)
+            let allSelected = !shown.isEmpty && selection.count >= shown.count
+            VStack(spacing: 6) {
+            HStack {
+                Text("Đã chọn \(selection.count)/\(shown.count)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(allSelected ? "Bỏ chọn tất cả" : "Chọn tất cả") {
+                    if allSelected { selection.removeAll() } else { selection = Set(shown.map(\.url)) }
+                }
+                .font(.footnote.weight(.semibold))
+            }
+            .padding(.horizontal)
+            .padding(.top, 8)
             HStack {
                 barButton("Sao chép", "doc.on.doc") { store.setClipboard(urls, cut: false); endEditing() }
                 barButton("Cắt", "scissors") { store.setClipboard(urls, cut: true); endEditing() }
@@ -294,7 +334,8 @@ struct FolderView: View {
                 .disabled(urls.isEmpty)
                 barButton("Xoá", "trash", role: .destructive) { askDelete(urls) }
             }
-            .padding(.vertical, 8)
+            .padding(.bottom, 8)
+            }
             .background(.bar)
         } else if !store.clipboard.isEmpty {
             HStack {
@@ -335,7 +376,7 @@ struct FolderView: View {
             Text(search.isEmpty ? "Thư mục trống" : "Không tìm thấy")
                 .font(.headline)
             if search.isEmpty {
-                Text("Bấm nút ＋ để nhập file từ app Tệp.\nHoặc ở app khác chọn Chia sẻ → Quản Lý Tệp.")
+                Text("Bấm nút ＋ để nhập file từ app Tệp hoặc Ảnh.\nHoặc ở app khác chọn Chia sẻ → Quản Lý Tệp.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
