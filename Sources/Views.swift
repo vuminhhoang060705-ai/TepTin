@@ -1,0 +1,536 @@
+import SwiftUI
+import QuickLook
+import QuickLookThumbnailing
+import UniformTypeIdentifiers
+
+@main
+struct TepTinApp: App {
+    @StateObject private var store = FileStore()
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(store)
+                .onOpenURL { url in store.importExternal(url) }
+        }
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject var store: FileStore
+    @State private var password = ""
+
+    var body: some View {
+        NavigationStack {
+            FolderView(dir: store.root, title: "Tệp của tôi", isRoot: true)
+                .navigationDestination(for: URL.self) { url in
+                    FolderView(dir: url, title: url.lastPathComponent, isRoot: false)
+                }
+        }
+        .overlay {
+            if let msg = store.busy {
+                BusyOverlay(message: msg, progress: store.progress)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let t = store.toast {
+                Text(t)
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 80)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .onTapGesture { store.toast = nil }
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: store.toast)
+        .alert("Nhập mật khẩu",
+               isPresented: Binding(get: { store.passwordRequest != nil }, set: { _ in })) {
+            SecureField("Mật khẩu", text: $password)
+            Button("Giải nén") {
+                if let url = store.passwordRequest {
+                    store.passwordRequest = nil
+                    store.extract(url, password: password)
+                }
+                password = ""
+            }
+            Button("Huỷ", role: .cancel) {
+                store.passwordRequest = nil
+                password = ""
+            }
+        } message: {
+            Text(store.passwordWasWrong ? "Sai mật khẩu, hãy thử lại." : "File \(store.passwordRequest?.lastPathComponent ?? "") được đặt mật khẩu.")
+        }
+    }
+}
+
+struct BusyOverlay: View {
+    let message: String
+    let progress: Double?
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.25).ignoresSafeArea()
+            VStack(spacing: 14) {
+                if let p = progress {
+                    ProgressView(value: p)
+                        .frame(width: 200)
+                    Text("\(Int(p * 100))%").font(.headline.monospacedDigit())
+                } else {
+                    ProgressView().controlSize(.large)
+                }
+                Text(message)
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+            }
+            .padding(24)
+            .frame(maxWidth: 280)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        }
+    }
+}
+
+// MARK: - Thư mục
+
+struct FolderView: View {
+    @EnvironmentObject var store: FileStore
+    let dir: URL
+    let title: String
+    let isRoot: Bool
+
+    @State private var items: [FileItem] = []
+    @State private var search = ""
+    @AppStorage("sortMode") private var sortRaw = SortMode.name.rawValue
+    @State private var selection = Set<URL>()
+    @State private var editMode: EditMode = .inactive
+    @State private var showNewFolder = false
+    @State private var newFolderName = ""
+    @State private var renaming: FileItem?
+    @State private var renameText = ""
+    @State private var showImporter = false
+    @State private var preview: URL?
+    @State private var archiveItem: FileItem?
+    @State private var pendingDelete: [URL] = []
+    @State private var showDeleteConfirm = false
+
+    private var sort: SortMode { SortMode(rawValue: sortRaw) ?? .name }
+
+    private var shown: [FileItem] {
+        let filtered = search.isEmpty ? items : items.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        return filtered.sorted { sort.less($0, $1) }
+    }
+
+    private var previewables: [URL] { shown.filter { !$0.isDirectory }.map(\.url) }
+    private var isEditing: Bool { editMode.isEditing }
+
+    var body: some View {
+        List(selection: $selection) {
+            ForEach(shown) { item in
+                row(item).tag(item.url)
+            }
+            if isRoot, !shown.isEmpty, let free = store.freeSpace() {
+                Text("Còn trống \(free) trên máy")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        .environment(\.editMode, $editMode)
+        .overlay {
+            if shown.isEmpty { emptyState }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(isRoot ? .large : .inline)
+        .searchable(text: $search, prompt: "Tìm trong thư mục này")
+        .refreshable { reload() }
+        .toolbar { toolbarContent }
+        .safeAreaInset(edge: .bottom) { bottomBar }
+        .onAppear(perform: reload)
+        .onChange(of: store.version) { _ in reload() }
+        .quickLookPreview($preview, in: previewables)
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: [.item],
+                      allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result {
+                store.importFiles(urls, into: dir)
+            }
+        }
+        .sheet(item: $archiveItem) { item in
+            ArchiveSheet(item: item).environmentObject(store)
+        }
+        .alert("Thư mục mới", isPresented: $showNewFolder) {
+            TextField("Tên thư mục", text: $newFolderName)
+            Button("Tạo") { store.createFolder(named: newFolderName, in: dir) }
+            Button("Huỷ", role: .cancel) {}
+        }
+        .alert("Đổi tên",
+               isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Tên mới", text: $renameText)
+            Button("Lưu") {
+                if let item = renaming { store.rename(item, to: renameText) }
+                renaming = nil
+            }
+            Button("Huỷ", role: .cancel) { renaming = nil }
+        }
+        .confirmationDialog("Xoá \(pendingDelete.count) mục? Không thể hoàn tác.",
+                            isPresented: $showDeleteConfirm,
+                            titleVisibility: .visible) {
+            Button("Xoá", role: .destructive) {
+                store.delete(pendingDelete)
+                pendingDelete = []
+                endEditing()
+            }
+            Button("Huỷ", role: .cancel) { pendingDelete = [] }
+        }
+    }
+
+    // MARK: Hàng
+
+    @ViewBuilder
+    private func row(_ item: FileItem) -> some View {
+        Group {
+            if item.isDirectory {
+                NavigationLink(value: item.url) { FileRow(item: item) }
+            } else {
+                Button { open(item) } label: { FileRow(item: item) }
+                    .buttonStyle(.plain)
+            }
+        }
+        .contextMenu { menu(for: item) }
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) { askDelete([item.url]) } label: { Label("Xoá", systemImage: "trash") }
+            Button { startRename(item) } label: { Label("Đổi tên", systemImage: "pencil") }
+                .tint(.blue)
+        }
+        .swipeActions(edge: .leading) {
+            if item.isArchive {
+                Button { store.extract(item.url) } label: { Label("Giải nén", systemImage: "archivebox") }
+                    .tint(.orange)
+            } else {
+                Button { store.compress([item.url], in: dir) } label: { Label("Nén", systemImage: "doc.zipper") }
+                    .tint(.indigo)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func menu(for item: FileItem) -> some View {
+        if !item.isDirectory {
+            Button { open(item) } label: { Label(item.isArchive ? "Xem bên trong" : "Mở", systemImage: "eye") }
+        }
+        if item.isArchive {
+            Button { store.extract(item.url) } label: { Label("Giải nén", systemImage: "archivebox") }
+        }
+        Button { store.compress([item.url], in: dir) } label: { Label("Nén thành ZIP", systemImage: "doc.zipper") }
+        Divider()
+        Button { startRename(item) } label: { Label("Đổi tên", systemImage: "pencil") }
+        Button { store.setClipboard([item.url], cut: false) } label: { Label("Sao chép", systemImage: "doc.on.doc") }
+        Button { store.setClipboard([item.url], cut: true) } label: { Label("Cắt", systemImage: "scissors") }
+        Button { store.duplicate(item.url) } label: { Label("Nhân bản", systemImage: "plus.square.on.square") }
+        ShareLink(item: item.url) { Label("Chia sẻ / Lưu vào Tệp", systemImage: "square.and.arrow.up") }
+        Divider()
+        Button(role: .destructive) { askDelete([item.url]) } label: { Label("Xoá", systemImage: "trash") }
+    }
+
+    // MARK: Thanh công cụ
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Button(isEditing ? "Xong" : "Chọn") {
+                withAnimation {
+                    editMode = isEditing ? .inactive : .active
+                    selection.removeAll()
+                }
+            }
+        }
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Menu {
+                Button { newFolderName = ""; showNewFolder = true } label: {
+                    Label("Thư mục mới", systemImage: "folder.badge.plus")
+                }
+                Button { showImporter = true } label: {
+                    Label("Nhập từ app Tệp", systemImage: "square.and.arrow.down")
+                }
+                if !store.clipboard.isEmpty {
+                    Button { store.paste(into: dir) } label: {
+                        Label("Dán \(store.clipboard.count) mục", systemImage: "doc.on.clipboard")
+                    }
+                }
+                Divider()
+                Picker(selection: $sortRaw) {
+                    ForEach(SortMode.allCases) { m in
+                        Text(m.title).tag(m.rawValue)
+                    }
+                } label: {
+                    Label("Sắp xếp theo", systemImage: "arrow.up.arrow.down")
+                }
+            } label: {
+                Image(systemName: "plus.circle")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomBar: some View {
+        if isEditing {
+            let urls = Array(selection)
+            HStack {
+                barButton("Sao chép", "doc.on.doc") { store.setClipboard(urls, cut: false); endEditing() }
+                barButton("Cắt", "scissors") { store.setClipboard(urls, cut: true); endEditing() }
+                barButton("Nén ZIP", "doc.zipper") { store.compress(urls, in: dir); endEditing() }
+                ShareLink(items: urls) {
+                    VStack(spacing: 3) {
+                        Image(systemName: "square.and.arrow.up")
+                        Text("Chia sẻ").font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .disabled(urls.isEmpty)
+                barButton("Xoá", "trash", role: .destructive) { askDelete(urls) }
+            }
+            .padding(.vertical, 8)
+            .background(.bar)
+        } else if !store.clipboard.isEmpty {
+            HStack {
+                Image(systemName: store.clipboardIsCut ? "scissors" : "doc.on.doc")
+                Text("\(store.clipboard.count) mục đang chờ dán")
+                    .font(.subheadline)
+                Spacer()
+                Button("Huỷ") { store.clipboard = [] }
+                Button {
+                    store.paste(into: dir)
+                } label: {
+                    Text("Dán vào đây").bold()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .background(.bar)
+        }
+    }
+
+    private func barButton(_ title: String, _ icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
+        Button(role: role, action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                Text(title).font(.caption2)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .disabled(selection.isEmpty)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: search.isEmpty ? "folder" : "magnifyingglass")
+                .font(.system(size: 48))
+                .foregroundStyle(.secondary)
+            Text(search.isEmpty ? "Thư mục trống" : "Không tìm thấy")
+                .font(.headline)
+            if search.isEmpty {
+                Text("Bấm nút ＋ để nhập file từ app Tệp.\nHoặc ở app khác chọn Chia sẻ → Quản Lý Tệp.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding()
+    }
+
+    // MARK: Hành động
+
+    private func reload() {
+        items = store.items(in: dir)
+        selection = selection.filter { u in items.contains { $0.url == u } }
+    }
+
+    private func open(_ item: FileItem) {
+        if item.isArchive {
+            archiveItem = item
+        } else {
+            preview = item.url
+        }
+    }
+
+    private func startRename(_ item: FileItem) {
+        renameText = item.name
+        renaming = item
+    }
+
+    private func askDelete(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        pendingDelete = urls
+        showDeleteConfirm = true
+    }
+
+    private func endEditing() {
+        withAnimation {
+            editMode = .inactive
+            selection.removeAll()
+        }
+    }
+}
+
+// MARK: - Hàng file
+
+struct FileRow: View {
+    let item: FileItem
+
+    var body: some View {
+        HStack(spacing: 12) {
+            FileIcon(item: item)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Text(item.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+}
+
+struct FileIcon: View {
+    let item: FileItem
+    @State private var thumb: UIImage?
+
+    var body: some View {
+        Group {
+            if let t = thumb {
+                Image(uiImage: t)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else {
+                Image(systemName: item.icon)
+                    .font(.system(size: 26))
+                    .foregroundStyle(item.tint)
+                    .frame(width: 40, height: 40)
+            }
+        }
+        .task(id: item.url) {
+            guard item.wantsThumbnail else { return }
+            let request = QLThumbnailGenerator.Request(fileAt: item.url,
+                                                       size: CGSize(width: 80, height: 80),
+                                                       scale: 2,
+                                                       representationTypes: .thumbnail)
+            if let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
+                let img = rep.uiImage
+                await MainActor.run { thumb = img }
+            }
+        }
+    }
+}
+
+// MARK: - Xem file nén
+
+struct ArchiveSheet: View {
+    @EnvironmentObject var store: FileStore
+    @Environment(\.dismiss) private var dismiss
+    let item: FileItem
+
+    @State private var entries: [ArchiveEntry] = []
+    @State private var loading = true
+    @State private var errorText: String?
+    @State private var truncated = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        FileIcon(item: item)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name).font(.headline).lineLimit(2)
+                            Text(FileStore.formatSize(item.size)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Button {
+                        dismiss()
+                        store.extract(item.url)
+                    } label: {
+                        Label("Giải nén vào thư mục mới", systemImage: "archivebox.fill")
+                            .font(.body.bold())
+                    }
+                    ShareLink(item: item.url) {
+                        Label("Chia sẻ / Mở bằng app khác", systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                Section {
+                    if loading {
+                        HStack { ProgressView(); Text("Đang đọc danh sách…").foregroundStyle(.secondary) }
+                    } else if let errorText {
+                        Text(errorText).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(entries) { e in
+                            HStack(spacing: 10) {
+                                Image(systemName: e.isDirectory ? "folder.fill" : "doc")
+                                    .foregroundColor(e.isDirectory ? .blue : .secondary)
+                                    .frame(width: 22)
+                                Text(e.path)
+                                    .font(.footnote)
+                                    .lineLimit(2)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                if !e.isDirectory {
+                                    Text(FileStore.formatSize(e.size))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if truncated {
+                            Text("Chỉ hiện \(entries.count) mục đầu tiên.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text(loading ? "Bên trong" : "Bên trong · \(entries.count) mục")
+                }
+            }
+            .navigationTitle("File nén")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        let url = item.url
+        let result = await Task.detached(priority: .userInitiated) {
+            Result { try ArchiveService.list(url) }
+        }.value
+        await MainActor.run {
+            loading = false
+            switch result {
+            case .success(let r):
+                entries = r.entries
+                truncated = r.truncated
+            case .failure(let e):
+                if (e as? ArchiveError) == .needsPassword {
+                    errorText = "File có mật khẩu. Bấm \"Giải nén\" để nhập mật khẩu."
+                } else {
+                    errorText = e.localizedDescription
+                }
+            }
+        }
+    }
+}
