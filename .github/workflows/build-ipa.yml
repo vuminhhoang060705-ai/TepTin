@@ -38,7 +38,7 @@ jobs:
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log | grep -E "error:|warning: unused|BUILD" || true
-          test -d build/Build/Products/Release-iphoneos/TepTin.app
+          test -f build/Build/Products/Release-iphoneos/TepTin.app/TepTin
 
       - name: Show errors
         if: failure()
