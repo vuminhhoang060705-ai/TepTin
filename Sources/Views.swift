@@ -19,12 +19,13 @@ struct TepTinApp: App {
 struct RootView: View {
     @EnvironmentObject var store: FileStore
     @State private var password = ""
+    @State private var path: [URL] = []
 
     var body: some View {
-        NavigationStack {
-            FolderView(dir: store.root, title: "Tệp của tôi", isRoot: true)
+        NavigationStack(path: $path) {
+            FolderView(dir: store.root, title: "Tệp của tôi", isRoot: true, path: $path)
                 .navigationDestination(for: URL.self) { url in
-                    FolderView(dir: url, title: url.lastPathComponent, isRoot: false)
+                    FolderView(dir: url, title: url.lastPathComponent, isRoot: false, path: $path)
                 }
         }
         .overlay {
@@ -101,6 +102,7 @@ struct FolderView: View {
     let dir: URL
     let title: String
     let isRoot: Bool
+    @Binding var path: [URL]
 
     @State private var items: [FileItem] = []
     @State private var search = ""
@@ -128,7 +130,7 @@ struct FolderView: View {
     private var isEditing: Bool { editMode.isEditing }
 
     var body: some View {
-        List(selection: $selection) {
+        List(selection: isEditing ? $selection : nil) {
             ForEach(shown) { item in
                 row(item).tag(item.url)
             }
@@ -193,14 +195,8 @@ struct FolderView: View {
 
     @ViewBuilder
     private func row(_ item: FileItem) -> some View {
-        Group {
-            if item.isDirectory {
-                NavigationLink(value: item.url) { FileRow(item: item) }
-            } else {
-                Button { open(item) } label: { FileRow(item: item) }
-                    .buttonStyle(.plain)
-            }
-        }
+        Button { tap(item) } label: { FileRow(item: item) }
+        .buttonStyle(.plain)
         .contextMenu { menu(for: item) }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) { askDelete([item.url]) } label: { Label("Xoá", systemImage: "trash") }
@@ -355,8 +351,20 @@ struct FolderView: View {
         selection = selection.filter { u in items.contains { $0.url == u } }
     }
 
+    private func tap(_ item: FileItem) {
+        if isEditing {
+            return   // khi đang Chọn, danh sách tự xử lý việc tích chọn
+        } else if item.isDirectory {
+            path.append(item.url)
+        } else {
+            open(item)
+        }
+    }
+
     private func open(_ item: FileItem) {
-        if item.isArchive {
+        if item.isDirectory {
+            path.append(item.url)
+        } else if item.isArchive {
             archiveItem = item
         } else {
             preview = item.url
@@ -399,6 +407,11 @@ struct FileRow: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            if item.isDirectory {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
