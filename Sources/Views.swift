@@ -154,12 +154,11 @@ struct FolderView: View {
         .onAppear(perform: reload)
         .onChange(of: store.version) { _ in reload() }
         .quickLookPreview($preview, in: previewables)
-        .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: [.item],
-                      allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result {
-                store.importFiles(urls, into: dir)
+        .sheet(isPresented: $showImporter) {
+            DocumentPicker { urls in
+                store.importFiles(urls, into: dir, move: true)
             }
+            .ignoresSafeArea()
         }
         .sheet(item: $archiveItem) { item in
             ArchiveSheet(item: item).environmentObject(store)
@@ -531,6 +530,35 @@ struct ArchiveSheet: View {
                     errorText = e.localizedDescription
                 }
             }
+        }
+    }
+}
+
+// MARK: - Chọn file từ app Tệp
+
+struct DocumentPicker: UIViewControllerRepresentable {
+    let onPick: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // asCopy: iOS tự tải file (kể cả từ iCloud) rồi đưa bản sao cho app
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item, .data, .content, .archive],
+                                                    asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.shouldShowFileExtensions = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls)
         }
     }
 }
