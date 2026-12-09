@@ -44,7 +44,7 @@ struct RootView: View {
                     .padding(.vertical, 10)
                     .background(.regularMaterial, in: Capsule())
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 80)
+                    .padding(.bottom, 120)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .onTapGesture { store.toast = nil }
             }
@@ -434,24 +434,92 @@ struct FolderView: View {
             .padding(.bottom, 8)
             }
             .background(.bar)
-        } else if !store.clipboard.isEmpty {
-            HStack {
-                Image(systemName: store.clipboardIsCut ? "scissors" : "doc.on.doc")
-                Text("\(store.clipboard.count) mục đang chờ dán")
-                    .font(.subheadline)
-                Spacer()
-                Button("Huỷ") { store.clipboard = [] }
-                Button {
-                    store.paste(into: dir)
-                } label: {
-                    Text("Dán vào đây").bold()
+        } else {
+            VStack(spacing: 0) {
+                if !store.clipboard.isEmpty {
+                    HStack {
+                        Image(systemName: store.clipboardIsCut ? "scissors" : "doc.on.doc")
+                        Text("\(store.clipboard.count) mục đang chờ dán")
+                            .font(.subheadline)
+                        Spacer()
+                        Button("Huỷ") { store.clipboard = [] }
+                        Button {
+                            store.paste(into: dir)
+                        } label: {
+                            Text("Dán vào đây").bold()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 10)
+                    Divider()
                 }
-                .buttonStyle(.borderedProminent)
+                mainToolbar
             }
-            .padding(.horizontal)
-            .padding(.vertical, 10)
             .background(.bar)
         }
+    }
+
+    /// Thanh công cụ cố định ở dưới
+    private var mainToolbar: some View {
+        HStack(spacing: 0) {
+            Menu {
+                Button { newFolderName = ""; showNewFolder = true } label: {
+                    Label("Thư mục mới", systemImage: "folder.badge.plus")
+                }
+                Button { newTextName = ""; showNewText = true } label: {
+                    Label("Tệp văn bản mới", systemImage: "doc.badge.plus")
+                }
+            } label: {
+                toolLabel("Tạo mới", "plus.circle")
+            }
+            Menu {
+                Button { showImporter = true } label: {
+                    Label("Từ app Tệp", systemImage: "folder")
+                }
+                Button { showPhotos = true } label: {
+                    Label("Từ Ảnh", systemImage: "photo.on.rectangle")
+                }
+            } label: {
+                toolLabel("Nhập", "square.and.arrow.down")
+            }
+            Button {
+                withAnimation { editMode = .active; selection.removeAll() }
+            } label: {
+                toolLabel("Chọn", "checkmark.circle")
+            }
+            .disabled(items.isEmpty)
+            Menu {
+                Button { withAnimation { grid.toggle() } } label: {
+                    Label(grid ? "Xem dạng danh sách" : "Xem dạng lưới", systemImage: grid ? "list.bullet" : "square.grid.2x2")
+                }
+                Picker(selection: $sortRaw) {
+                    ForEach(SortMode.allCases) { m in
+                        Text(m.title).tag(m.rawValue)
+                    }
+                } label: {
+                    Label("Sắp xếp theo", systemImage: "arrow.up.arrow.down")
+                }
+            } label: {
+                toolLabel("Hiển thị", grid ? "square.grid.2x2" : "list.bullet")
+            }
+            Button { showTrash = true } label: {
+                toolLabel("Thùng rác", "trash")
+            }
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+
+    private func toolLabel(_ title: String, _ icon: String) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 20))
+            Text(title)
+                .font(.caption2)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
     }
 
     private func barButton(_ title: String, _ icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
@@ -473,7 +541,7 @@ struct FolderView: View {
             Text(search.isEmpty ? "Thư mục trống" : (searching ? "Đang tìm…" : "Không tìm thấy"))
                 .font(.headline)
             if search.isEmpty {
-                Text("Bấm nút ＋ để nhập file từ app Tệp hoặc Ảnh.\nHoặc ở app khác chọn Chia sẻ → Quản Lý Tệp.")
+                Text("Bấm Nhập ở thanh dưới để thêm file từ app Tệp hoặc Ảnh.\nHoặc ở app khác chọn Chia sẻ → Quản Lý Tệp.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
