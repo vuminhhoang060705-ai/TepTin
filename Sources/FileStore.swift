@@ -38,7 +38,7 @@ struct FileItem: Identifiable, Hashable {
 
     var tint: Color {
         if isDirectory { return .blue }
-        if isArchive { return ext == "ipa" ? .indigo : .orange }
+        if isArchive { return ext == "ipa" ? .indigo : .blue }
         if Self.imageExts.contains(ext) { return .green }
         if Self.videoExts.contains(ext) { return .purple }
         if Self.audioExts.contains(ext) { return .pink }
