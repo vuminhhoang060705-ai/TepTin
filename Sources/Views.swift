@@ -22,6 +22,8 @@ struct RootView: View {
     @State private var password = ""
     @State private var tab = 0
     @AppStorage("appearance") private var appearance = 0
+    @StateObject private var lock = AppLock()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $tab) {
@@ -36,11 +38,20 @@ struct RootView: View {
                 .tag(2)
         }
         .preferredColorScheme(appearance == 1 ? .light : (appearance == 2 ? .dark : nil))
-        .onAppear { store.purgeOldTrash() }
+        .onAppear {
+            store.purgeOldTrash()
+            lock.lockIfNeeded()
+            lock.unlock()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { lock.lockIfNeeded() }
+            if phase == .active { lock.unlock() }
+        }
         .onOpenURL { _ in tab = 0 }
         .overlay {
             if let msg = store.busy {
-                BusyOverlay(message: msg, progress: store.progress)
+                BusyOverlay(message: msg, progress: store.progress,
+                            canCancel: store.canCancel, onCancel: { store.cancelTask() })
             }
         }
         .overlay(alignment: .bottom) {
@@ -75,6 +86,12 @@ struct RootView: View {
         } message: {
             Text(store.passwordWasWrong ? "Sai mật khẩu, hãy thử lại." : "File \(store.passwordRequest?.lastPathComponent ?? "") được đặt mật khẩu.")
         }
+        .overlay {
+            if lock.locked {
+                LockScreen { lock.unlock() }
+                    .transition(.opacity)
+            }
+        }
     }
 }
 
@@ -95,6 +112,8 @@ struct FilesTab: View {
 struct BusyOverlay: View {
     let message: String
     let progress: Double?
+    var canCancel = false
+    var onCancel: () -> Void = {}
 
     var body: some View {
         ZStack {
@@ -111,6 +130,10 @@ struct BusyOverlay: View {
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
+                if canCancel {
+                    Button("Huỷ", role: .cancel, action: onCancel)
+                        .buttonStyle(.bordered)
+                }
             }
             .padding(24)
             .frame(maxWidth: 280)
@@ -159,6 +182,11 @@ struct FolderView: View {
     @State private var extText = ""
     @State private var pickerTarget: FolderPickTarget?
     @State private var shareTarget: ShareTarget?
+    @State private var loaded = false
+    @State private var freeText: String?
+    @State private var zipTargets: [URL] = []
+    @State private var zipPassword = ""
+    @State private var showZipPassword = false
 
     private var sort: SortMode { SortMode(rawValue: sortRaw) ?? .name }
 
@@ -181,7 +209,7 @@ struct FolderView: View {
         content
         .environment(\.editMode, $editMode)
         .overlay {
-            if shown.isEmpty { emptyState }
+            if loaded && shown.isEmpty { emptyState }
         }
         .navigationTitle(isEditing ? "Đã chọn \(selection.count)" : title)
         .navigationBarTitleDisplayMode(.inline)
@@ -251,6 +279,17 @@ struct FolderView: View {
         } message: {
             Text("Đổi đuôi có thể làm file không mở được nếu đuôi mới không đúng loại file.")
         }
+        .alert("Nén ZIP có mật khẩu", isPresented: $showZipPassword) {
+            SecureField("Mật khẩu", text: $zipPassword)
+            Button("Nén") {
+                if !zipPassword.isEmpty { store.compress(zipTargets, in: dir, password: zipPassword) }
+                zipPassword = ""
+                zipTargets = []
+            }
+            Button("Huỷ", role: .cancel) { zipPassword = ""; zipTargets = [] }
+        } message: {
+            Text("Nhớ kỹ mật khẩu: quên mật khẩu thì không mở lại được file ZIP.")
+        }
         .alert("Thư mục mới", isPresented: $showNewFolder) {
             TextField("Tên thư mục", text: $newFolderName)
             Button("Tạo") { store.createFolder(named: newFolderName, in: dir) }
@@ -317,7 +356,7 @@ struct FolderView: View {
                 }
             }
             .padding(12)
-            if isRoot, !shown.isEmpty, let free = store.freeSpace() {
+            if isRoot, !shown.isEmpty, let free = freeText {
                 Text("Còn trống \(free) trên máy")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -334,7 +373,7 @@ struct FolderView: View {
             ForEach(shown) { item in
                 row(item).tag(item.url)
             }
-            if isRoot, !shown.isEmpty, let free = store.freeSpace() {
+            if isRoot, !shown.isEmpty, let free = freeText {
                 Text("Còn trống \(free) trên máy")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -350,10 +389,14 @@ struct FolderView: View {
     @ViewBuilder
     private func row(_ item: FileItem) -> some View {
         HStack(spacing: 4) {
-            Button { tap(item) } label: {
+            if isEditing {
                 FileRow(item: item, location: deep && !search.isEmpty ? deepLocations[item.url] : nil)
+            } else {
+                Button { tap(item) } label: {
+                    FileRow(item: item, location: deep && !search.isEmpty ? deepLocations[item.url] : nil)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             if !isEditing {
                 Button { actionItem = item } label: {
                     Image(systemName: "ellipsis")
@@ -400,6 +443,7 @@ struct FolderView: View {
         Button("Sao chép đến…") { later { pickerTarget = FolderPickTarget(urls: [item.url], copy: true) } }
         Button("Gửi / Mở bằng app khác…") { later { shareTarget = ShareTarget(urls: [item.url]) } }
         Button("Nén thành ZIP") { later { store.compress([item.url], in: dir) } }
+        Button("Nén ZIP có mật khẩu") { later { askZipPassword([item.url]) } }
         if !item.isDirectory && item.ext != "pdf" && PDFExporter.canExport(item.url) {
             Button("Xuất PDF") { later { store.exportPDF([item.url], in: dir) } }
         }
@@ -517,7 +561,17 @@ struct FolderView: View {
                 .disabled(urls.isEmpty)
                 barButton("Di chuyển", "folder") { pickerTarget = FolderPickTarget(urls: urls, copy: false); endEditing() }
                 barButton("Sao chép", "doc.on.doc") { pickerTarget = FolderPickTarget(urls: urls, copy: true); endEditing() }
-                barButton("Nén", "doc.zipper") { store.compress(urls, in: dir); endEditing() }
+                Menu {
+                    Button { store.compress(urls, in: dir); endEditing() } label: {
+                        Label("Nén ZIP", systemImage: "doc.zipper")
+                    }
+                    Button { askZipPassword(urls); endEditing() } label: {
+                        Label("Nén ZIP có mật khẩu", systemImage: "lock.doc")
+                    }
+                } label: {
+                    barLabel("Nén", "doc.zipper")
+                }
+                .disabled(urls.isEmpty)
                 barButton("PDF", "doc.richtext") { store.exportPDF(urls, in: dir); endEditing() }
                 barButton("Xoá", "trash", role: .destructive) { askDelete(urls) }
             }
@@ -606,9 +660,26 @@ struct FolderView: View {
         searching = false
     }
 
+    /// Đọc thư mục ở luồng nền để giao diện không bị khựng với thư mục nhiều file
     private func reload() {
-        items = store.items(in: dir)
-        selection = selection.filter { u in items.contains { $0.url == u } }
+        let d = dir
+        let s = store
+        let root = isRoot
+        Task {
+            let list = await Task.detached(priority: .userInitiated) { s.items(in: d) }.value
+            items = list
+            let urls = Set(list.map(\.url))
+            selection = selection.filter { urls.contains($0) }
+            if root { freeText = s.freeSpace() }
+            loaded = true
+        }
+    }
+
+    private func askZipPassword(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        zipTargets = urls
+        zipPassword = ""
+        showZipPassword = true
     }
 
     private func tap(_ item: FileItem) {
@@ -710,9 +781,20 @@ struct FileIcon: View {
     var size: CGFloat = 40
     @State private var thumb: UIImage?
 
+    /// Bộ nhớ đệm ảnh thu nhỏ, tránh tạo lại mỗi lần cuộn
+    static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 600
+        return c
+    }()
+
+    private var cacheKey: NSString {
+        "\(item.url.path)|\(item.size)|\(item.modified.timeIntervalSince1970)|\(Int(size))" as NSString
+    }
+
     var body: some View {
         Group {
-            if let t = thumb {
+            if let t = thumb ?? (item.wantsThumbnail ? FileIcon.cache.object(forKey: cacheKey) : nil) {
                 Image(uiImage: t)
                     .resizable()
                     .scaledToFill()
@@ -726,13 +808,15 @@ struct FileIcon: View {
             }
         }
         .task(id: item.url) {
-            guard item.wantsThumbnail else { return }
+            guard item.wantsThumbnail, FileIcon.cache.object(forKey: cacheKey) == nil else { return }
             let request = QLThumbnailGenerator.Request(fileAt: item.url,
                                                        size: CGSize(width: size * 2, height: size * 2),
                                                        scale: 2,
                                                        representationTypes: .thumbnail)
             if let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
                 let img = rep.uiImage
+                let key = cacheKey
+                FileIcon.cache.setObject(img, forKey: key)
                 await MainActor.run { thumb = img }
             }
         }
