@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: xcode-27
@@ -54,7 +58,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" TepTin.ipa \
-            --title "Quản Lý Tệp - bản build ${{ github.run_number }}" \
-            --notes "Tải file TepTin.ipa bên dưới rồi mở bằng ESign." \
+          VERSION=$(grep -m1 'MARKETING_VERSION' project.yml | sed 's/[^0-9.]//g')
+          cp TepTin.ipa "teptin${VERSION}.ipa"
+          gh release create "v${VERSION}-build-${{ github.run_number }}" TepTin.ipa "teptin${VERSION}.ipa" \
+            --title "Quản Lý Tệp ${VERSION} (build ${{ github.run_number }})" \
+            --notes "Tải file teptin${VERSION}.ipa bên dưới rồi mở bằng ESign." \
             --latest
