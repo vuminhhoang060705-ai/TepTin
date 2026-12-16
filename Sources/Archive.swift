@@ -7,6 +7,7 @@ enum ArchiveError: LocalizedError, Equatable {
     case needsPassword
     case wrongPassword
     case encryptionUnsupported
+    case cancelled
 
     var errorDescription: String? {
         switch self {
@@ -16,6 +17,7 @@ enum ArchiveError: LocalizedError, Equatable {
         case .needsPassword: return "File này cần mật khẩu."
         case .wrongPassword: return "Sai mật khẩu."
         case .encryptionUnsupported: return "File nén này có mật khẩu kiểu chưa được hỗ trợ (RAR/7z có mật khẩu). Chỉ ZIP có mật khẩu là giải được."
+        case .cancelled: return "Đã huỷ."
         }
     }
 }
@@ -27,7 +29,17 @@ struct ArchiveEntry: Identifiable {
     let size: Int64
 }
 
+/// Cờ huỷ dùng chung giữa luồng giao diện và luồng giải nén
+final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    func set(_ v: Bool) { lock.lock(); value = v; lock.unlock() }
+}
+
 enum ArchiveService {
+    static let cancel = CancelFlag()
+
     static let archiveExtensions: Set<String> = [
         "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz",
         "lzma", "z", "iso", "cpio", "cab", "lha", "lzh", "xar", "cbz", "cbr", "cb7",
@@ -248,6 +260,7 @@ enum ArchiveService {
             }
             do {
                 while true {
+                    if cancel.isSet { throw ArchiveError.cancelled }
                     let n = archive_read_data(a, buffer, bufferSize)
                     if n == 0 { break }
                     if n < 0 { throw mapError(a, password: password) }
@@ -272,7 +285,7 @@ enum ArchiveService {
 
     // MARK: - Nén ZIP
 
-    static func zip(_ items: [URL], to out: URL, progress: @escaping (Double) -> Void) throws {
+    static func zip(_ items: [URL], to out: URL, password: String? = nil, progress: @escaping (Double) -> Void) throws {
         let fm = FileManager.default
         // Gom danh sách (url, đường dẫn trong zip, là thư mục)
         var list: [(URL, String, Bool)] = []
@@ -300,6 +313,13 @@ enum ArchiveService {
         guard let a = archive_write_new() else { throw ArchiveError.write("") }
         defer { archive_write_free(a) }
         archive_write_set_format_zip(a)
+        if let pw = password, !pw.isEmpty {
+            // Mã hoá kiểu truyền thống để mở được trên Windows, macOS, WinRAR, 7-Zip
+            guard archive_write_set_options(a, "zip:encryption=zipcrypt") == ARCHIVE_OK,
+                  archive_write_set_passphrase(a, pw) == ARCHIVE_OK else {
+                throw ArchiveError.write("Không đặt được mật khẩu: \(errorString(a))")
+            }
+        }
         guard archive_write_open_filename(a, out.path) == ARCHIVE_OK else {
             throw ArchiveError.write(errorString(a))
         }
@@ -324,6 +344,7 @@ enum ArchiveService {
             guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
             defer { try? handle.close() }
             while true {
+                if cancel.isSet { throw ArchiveError.cancelled }
                 let data = handle.readData(ofLength: bufferSize)
                 if data.isEmpty { break }
                 let n = data.withUnsafeBytes { buf in
