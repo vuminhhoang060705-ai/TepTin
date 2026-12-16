@@ -560,6 +560,7 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearance = 0
     @AppStorage("sortMode") private var sortRaw = SortMode.name.rawValue
     @AppStorage("gridView") private var grid = false
+    @AppStorage("appLock") private var appLock = false
     @State private var showTrash = false
     @State private var used: Int64?
     @State private var trashCount = 0
@@ -586,6 +587,21 @@ struct SettingsView: View {
                     }
                     Toggle("Xem dạng lưới", isOn: $grid)
                 }
+                Section {
+                    Toggle("Khoá bằng \(AppLock.biometryName)", isOn: Binding(
+                        get: { appLock },
+                        set: { on in
+                            if on {
+                                AppLock.verify { ok in if ok { appLock = true } }
+                            } else {
+                                appLock = false
+                            }
+                        }))
+                } header: {
+                    Text("Bảo mật")
+                } footer: {
+                    Text("Khi bật, mỗi lần mở lại app sẽ cần \(AppLock.biometryName) hoặc mật mã máy.")
+                }
                 Section("Bộ nhớ") {
                     LabeledContent("File trong app", value: used.map { FileStore.formatSize($0) } ?? "Đang tính…")
                     LabeledContent("Còn trống trên máy", value: store.freeSpace() ?? "—")
@@ -597,7 +613,7 @@ struct SettingsView: View {
                 }
                 Section("Định dạng hỗ trợ") {
                     Text("Giải nén: ZIP, RAR, 7Z, TAR, GZ, BZ2, XZ, ISO, CAB… (cả file chia nhiều phần)")
-                    Text("Nén: ZIP · Xuất PDF từ ảnh, văn bản, Word, Excel, PowerPoint")
+                    Text("Nén: ZIP (có thể đặt mật khẩu) · Xuất PDF từ ảnh, văn bản, Word, Excel, PowerPoint")
                     Text("Xem: ảnh, video, nhạc, PDF, Word, Excel, PowerPoint, văn bản")
                 }
                 .font(.footnote)
