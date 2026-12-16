@@ -90,6 +90,7 @@ final class FileStore: ObservableObject {
     @Published var progress: Double?
     @Published var passwordRequest: URL?
     @Published var passwordWasWrong = false
+    @Published var canCancel = false
 
     private let fm = FileManager.default
 
@@ -302,7 +303,7 @@ final class FileStore: ObservableObject {
         let dest = raw ? parent : uniqueURL(parent.appendingPathComponent(base), isDirectory: true)
         let rawName = raw ? uniqueURL(parent.appendingPathComponent(base), isDirectory: false).lastPathComponent : nil
 
-        runTask("Đang giải nén \(url.lastPathComponent)…", onError: { [weak self] error in
+        runTask("Đang giải nén \(url.lastPathComponent)…", cancellable: true, onError: { [weak self] error in
             guard let self else { return false }
             if !raw { try? self.fm.removeItem(at: dest) }
             switch error as? ArchiveError {
@@ -317,23 +318,46 @@ final class FileStore: ObservableObject {
             default:
                 return false
             }
-        }) { report in
+        }) { [weak self] report in
             let n = try ArchiveService.extract(url, to: dest, rawName: rawName, password: password, progress: report)
             if raw { return "Đã giải nén thành \(rawName ?? "")" }
-            return "Đã giải nén \(n) file vào thư mục \"\(dest.lastPathComponent)\""
+            let finalURL = self?.flattenSingleFolder(dest, parent: parent) ?? dest
+            return "Đã giải nén \(n) file vào thư mục \"\(finalURL.lastPathComponent)\""
         }
     }
 
-    func compress(_ urls: [URL], in dir: URL) {
+    /// File nén chỉ chứa đúng một thư mục: đưa thư mục đó ra ngoài, tránh "Tên/Tên/…"
+    private func flattenSingleFolder(_ dest: URL, parent: URL) -> URL {
+        let names = ((try? fm.contentsOfDirectory(atPath: dest.path)) ?? []).filter { !$0.hasPrefix(".") }
+        guard names.count == 1 else { return dest }
+        let inner = dest.appendingPathComponent(names[0])
+        guard isDirectory(inner) else { return dest }
+        let temp = parent.appendingPathComponent(".tmp-\(UUID().uuidString)")
+        do {
+            try fm.moveItem(at: inner, to: temp)
+            try fm.removeItem(at: dest)
+            let target = uniqueURL(parent.appendingPathComponent(names[0]), isDirectory: true)
+            try fm.moveItem(at: temp, to: target)
+            return target
+        } catch {
+            if fm.fileExists(atPath: temp.path), !fm.fileExists(atPath: dest.path) {
+                try? fm.moveItem(at: temp, to: dest)
+            }
+            return dest
+        }
+    }
+
+    func compress(_ urls: [URL], in dir: URL, password: String? = nil) {
         guard !urls.isEmpty else { return }
         let name = urls.count == 1 ? urls[0].deletingPathExtension().lastPathComponent : "Luu tru"
         let out = uniqueURL(dir.appendingPathComponent(name + ".zip"), isDirectory: false)
-        runTask("Đang nén…", onError: { [weak self] _ in
+        runTask("Đang nén…", cancellable: true, onError: { [weak self] _ in
             try? self?.fm.removeItem(at: out)
             return false
         }) { report in
-            try ArchiveService.zip(urls, to: out, progress: report)
-            return "Đã tạo \(out.lastPathComponent)"
+            try ArchiveService.zip(urls, to: out, password: password, progress: report)
+            let pw = password?.isEmpty == false
+            return pw ? "Đã tạo \(out.lastPathComponent) (có mật khẩu)" : "Đã tạo \(out.lastPathComponent)"
         }
     }
 
@@ -341,10 +365,13 @@ final class FileStore: ObservableObject {
 
     /// onError trả về true nếu đã tự xử lý lỗi (không cần hiện thông báo)
     private func runTask(_ title: String,
+                         cancellable: Bool = false,
                          onError: ((Error) -> Bool)? = nil,
                          _ work: @escaping (@escaping (Double) -> Void) throws -> String) {
         busy = title
         progress = nil
+        canCancel = cancellable
+        ArchiveService.cancel.set(false)
         UIApplication.shared.isIdleTimerDisabled = true
         var bgTask: UIBackgroundTaskIdentifier = .invalid
         bgTask = UIApplication.shared.beginBackgroundTask(withName: "TepTinWork") {
@@ -362,6 +389,7 @@ final class FileStore: ObservableObject {
             DispatchQueue.main.async {
                 self.busy = nil
                 self.progress = nil
+                self.canCancel = false
                 UIApplication.shared.isIdleTimerDisabled = false
                 switch result {
                 case .success(let msg):
@@ -377,5 +405,13 @@ final class FileStore: ObservableObject {
                 }
             }
         }
+    }
+}
+
+extension FileStore {
+    /// Huỷ việc giải nén / nén đang chạy
+    func cancelTask() {
+        ArchiveService.cancel.set(true)
+        busy = "Đang huỷ…"
     }
 }
