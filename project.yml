@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "2.0"
+    MARKETING_VERSION: "2.1"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   TepTin:
@@ -28,6 +28,9 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Quản Lý Tệp
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSFaceIDUsageDescription: Dùng Face ID để khoá và mở khoá app Quản Lý Tệp.
         CFBundleDevelopmentRegion: vi
         CFBundleLocalizations: [vi]
         NSLocalNetworkUsageDescription: Cho phép máy tính trong cùng mạng Wi‑Fi gửi và nhận file với app.
